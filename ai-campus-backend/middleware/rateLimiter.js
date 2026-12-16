@@ -76,11 +76,13 @@ function createRateLimiter({ capacity, refillPerMinute, prefix }) {
     const key = getClientKey(req, prefix);
     const now = Date.now() / 1000;
 
-    try {
-      if (mongoose.connection.readyState !== 1) {
-        throw new Error("MongoDB not connected");
-      }
+    // MongoDB temporarily unavailable (e.g. reconnecting) — fail open quietly
+    if (mongoose.connection.readyState !== 1) {
+      console.warn("Rate limiter skipped: MongoDB not connected");
+      return next();
+    }
 
+    try {
       const result = await takeToken(
         key,
         capacity,
@@ -99,7 +101,7 @@ function createRateLimiter({ capacity, refillPerMinute, prefix }) {
         res.status(429).json({ error: "Too many requests. Please slow down." });
       }
     } catch (err) {
-      console.error("Rate limiter error:", err);
+      console.error("Rate limiter error:", err.message);
       next(); // fail open — don't block traffic if MongoDB is down
     }
   };

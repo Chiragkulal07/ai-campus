@@ -28,10 +28,6 @@ const io = new Server(httpServer, {
 });
 initSocket(io);
 
-mongoose.connect(process.env.MONGO_URI)
-  .then(() => console.log('connected to MongoDB'))
-  .catch((err) => console.error('MongoDB connection failed:', err.message));
-
 embedText('warmup').then(() => console.log('embedding model ready')).catch((err) => console.error('embedding model failed to load:', err.message));
 
 // Middleware to expose `io` inside routers
@@ -47,4 +43,15 @@ app.use('/profile', require('./routes/profile'));
 app.use('/roadmap', require('./routes/roadmap'));
 
 const PORT = process.env.PORT || 4000;
-httpServer.listen(PORT, () => console.log(`server running on port ${PORT} (REST + Socket.IO combined)`));
+
+// Connect to MongoDB first, then start accepting requests, so nothing
+// (rate limiter, routes, sockets) runs before the database is ready.
+mongoose.connect(process.env.MONGO_URI)
+  .then(() => {
+    console.log('connected to MongoDB');
+    httpServer.listen(PORT, () => console.log(`server running on port ${PORT} (REST + Socket.IO combined)`));
+  })
+  .catch((err) => {
+    console.error('MongoDB connection failed:', err.message);
+    process.exit(1); // let the host (e.g. Render) report the failure and restart
+  });
