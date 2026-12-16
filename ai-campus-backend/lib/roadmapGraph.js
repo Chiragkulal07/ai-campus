@@ -1,6 +1,6 @@
 const { StateGraph, END, START } = require('@langchain/langgraph');
 const { buildLLMChain } = require('./llmChain');
-const redisClient = require('../config/redisClient');
+const { getCache, setCache } = require('./redis');
 const { embedText, cosineSimilarity } = require('./embeddings');
 
 const QUESTIONS_CACHE_TTL_SECONDS = 60 * 60 * 24 * 30;
@@ -10,6 +10,13 @@ const MAX_CACHE_ENTRIES = 200; // per cache list, oldest dropped beyond this
 
 const QUESTIONS_INDEX_KEY = 'semcache:questions:index';
 const ROADMAP_INDEX_KEY = 'semcache:roadmap:index';
+
+// TTL per index key; refreshed on every write, so an index only expires
+// after that long with no new entries.
+const INDEX_TTL_SECONDS = {
+  [QUESTIONS_INDEX_KEY]: QUESTIONS_CACHE_TTL_SECONDS,
+  [ROADMAP_INDEX_KEY]: ROADMAP_CACHE_TTL_SECONDS,
+};
 
 function stripCodeFence(text) {
   return text.trim().replace(/^```json\s*/i, '').replace(/```$/, '').trim();
@@ -23,7 +30,7 @@ function normalizeTopic(topic) {
 
 async function getIndex(indexKey) {
   try {
-    const raw = await redisClient.get(indexKey);
+    const raw = await getCache(indexKey);
     return raw ? JSON.parse(raw) : [];
   } catch (err) {
     console.error(`Redis read failed for ${indexKey}:`, err.message);
@@ -34,7 +41,7 @@ async function getIndex(indexKey) {
 async function saveIndex(indexKey, entries) {
   try {
     const trimmed = entries.slice(-MAX_CACHE_ENTRIES); // keep most recent N
-    await redisClient.set(indexKey, JSON.stringify(trimmed));
+    await setCache(indexKey, JSON.stringify(trimmed), INDEX_TTL_SECONDS[indexKey]);
   } catch (err) {
     console.error(`Redis write failed for ${indexKey}:`, err.message);
   }

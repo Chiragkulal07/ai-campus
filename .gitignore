@@ -3,3 +3,4 @@ node_modules/
 ai-campus-backend/.env
 ai-campus-frontend/.env
 ai-campus-frontend/.env.local   
+!.env.example

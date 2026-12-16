@@ -1,4 +1,4 @@
-const redisClient = require('../config/redisClient');
+const { getCache, setCache } = require('./redis');
 
 const CACHE_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 const CALL_TIMEOUT_MS = 4000;
@@ -61,7 +61,7 @@ function cacheKeyFor(label) {
 
 async function getCachedResources(label) {
   try {
-    const cached = await redisClient.get(cacheKeyFor(label));
+    const cached = await getCache(cacheKeyFor(label));
     return cached ? JSON.parse(cached) : null;
   } catch (err) {
     console.error('Redis read failed:', err.message);
@@ -71,7 +71,7 @@ async function getCachedResources(label) {
 
 async function setCachedResources(label, data) {
   try {
-    await redisClient.set(cacheKeyFor(label), JSON.stringify(data), 'EX', CACHE_TTL_SECONDS);
+    await setCache(cacheKeyFor(label), JSON.stringify(data), CACHE_TTL_SECONDS);
   } catch (err) {
     console.error('Redis write failed:', err.message);
     // non-fatal, just means no caching this time

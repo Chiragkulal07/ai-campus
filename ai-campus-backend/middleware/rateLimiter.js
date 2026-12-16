@@ -1,38 +1,57 @@
 const jwt = require("jsonwebtoken");
-const redisClient = require("../config/redisClient");
+const mongoose = require("mongoose");
+const RateLimitBucket = require("../models/RateLimitBucket");
 
-const TOKEN_BUCKET_SCRIPT = `
-local key = KEYS[1]
-local capacity = tonumber(ARGV[1])
-local refill_rate = tonumber(ARGV[2])
-local now = tonumber(ARGV[3])
-local requested = tonumber(ARGV[4])
+// Atomic token bucket in MongoDB (replaces the Redis Lua script).
+// A single findOneAndUpdate with an aggregation pipeline refills the bucket,
+// takes a token if one is available, and records whether it was allowed.
+async function takeToken(key, capacity, refillRate, now, requested) {
+  const doc = await RateLimitBucket.collection.findOneAndUpdate(
+    { _id: key },
+    [
+      {
+        $set: {
+          _refilled: {
+            $min: [
+              capacity,
+              {
+                $add: [
+                  { $ifNull: ["$tokens", capacity] },
+                  {
+                    $multiply: [
+                      { $max: [0, { $subtract: [now, { $ifNull: ["$lastRefill", now] }] }] },
+                      refillRate
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      {
+        $set: {
+          allowed: { $gte: ["$_refilled", requested] },
+          tokens: {
+            $cond: [
+              { $gte: ["$_refilled", requested] },
+              { $subtract: ["$_refilled", requested] },
+              "$_refilled"
+            ]
+          },
+          lastRefill: now,
+          expiresAt: new Date(now * 1000 + 3600 * 1000)
+        }
+      },
+      { $unset: "_refilled" }
+    ],
+    { upsert: true, returnDocument: "after" }
+  );
 
-local bucket = redis.call("HMGET", key, "tokens", "last_refill")
-local tokens = tonumber(bucket[1])
-local last_refill = tonumber(bucket[2])
+  return [doc.allowed ? 1 : 0, doc.tokens];
+}
 
-if tokens == nil then
-  tokens = capacity
-  last_refill = now
-end
-
-local elapsed = math.max(0, now - last_refill)
-tokens = math.min(capacity, tokens + (elapsed * refill_rate))
-
-local allowed = 0
-if tokens >= requested then
-  tokens = tokens - requested
-  allowed = 1
-end
-
-redis.call("HMSET", key, "tokens", tokens, "last_refill", now)
-redis.call("EXPIRE", key, 3600)
-
-return { allowed, tokens }
-`;
-
-// prefix keeps each limiter's Redis keys separate, so e.g. the strict "auth"
+// prefix keeps each limiter's bucket keys separate, so e.g. the strict "auth"
 // limiter and the generous "general" limiter never share or steal tokens
 function getClientKey(req, prefix) {
   const authHeader = req.headers["authorization"];
@@ -58,9 +77,11 @@ function createRateLimiter({ capacity, refillPerMinute, prefix }) {
     const now = Date.now() / 1000;
 
     try {
-      const result = await redisClient.eval(
-        TOKEN_BUCKET_SCRIPT,
-        1,
+      if (mongoose.connection.readyState !== 1) {
+        throw new Error("MongoDB not connected");
+      }
+
+      const result = await takeToken(
         key,
         capacity,
         refillRate,
@@ -79,7 +100,7 @@ function createRateLimiter({ capacity, refillPerMinute, prefix }) {
       }
     } catch (err) {
       console.error("Rate limiter error:", err);
-      next(); // fail open — don't block traffic if Redis is down
+      next(); // fail open — don't block traffic if MongoDB is down
     }
   };
 }
