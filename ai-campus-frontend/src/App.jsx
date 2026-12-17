@@ -55,6 +55,9 @@ function App() {
   const [me, setMe] = useState(null);
   const [loadingMe, setLoadingMe] = useState(true);
   const [players, setPlayers] = useState([]);
+  // Live reactions above robots: { [playerId]: { id, at } }
+  const [emotes, setEmotes] = useState({});
+  const emoteTimersRef = useRef({});
   const [view, setView] = useState('campus');
   const [activeGameId, setActiveGameId] = useState(null);
   const [myPlayerId, setMyPlayerId] = useState(null);
@@ -126,11 +129,27 @@ function App() {
     socket.on('player-joined', (p) => setPlayers((prev) => [...prev.filter((x) => x.id !== p.id), p]));
     socket.on('world-update', setPlayers);
     socket.on('player-left', (id) => setPlayers((prev) => prev.filter((p) => p.id !== id)));
+    socket.on('player-emote', ({ id, emote }) => {
+      const at = Date.now();
+      setEmotes((prev) => ({ ...prev, [id]: { id: emote, at } }));
+      clearTimeout(emoteTimersRef.current[id]);
+      emoteTimersRef.current[id] = setTimeout(() => {
+        setEmotes((prev) => {
+          if (prev[id]?.at !== at) return prev;
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+      }, 2600);
+    });
 
     return () => {
       setSocketReady(false);
       setMyPlayerId(null);
       setPlayers([]);
+      setEmotes({});
+      Object.values(emoteTimersRef.current).forEach(clearTimeout);
+      emoteTimersRef.current = {};
       socket.disconnect();
       if (socketRef.current === socket) socketRef.current = null;
     };
@@ -144,6 +163,10 @@ function App() {
     const dx = (k.right ? 1 : 0) - (k.left ? 1 : 0);
     const dy = (k.down ? 1 : 0) - (k.up ? 1 : 0);
     socketRef.current.emit('move-input', { dx, dy });
+  }, []);
+
+  const sendEmote = useCallback((emote) => {
+    socketRef.current?.emit('emote', emote);
   }, []);
 
   const resetMovement = useCallback(() => {
@@ -426,6 +449,8 @@ function App() {
             toggleMic={toggleMic}
             isVideoOn={isVideoOn}
             toggleVideo={toggleVideo}
+            emotes={emotes}
+            sendEmote={sendEmote}
           />
         )}
 

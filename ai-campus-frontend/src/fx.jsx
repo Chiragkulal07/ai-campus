@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -38,10 +38,14 @@ export function SplitWords({ text, delay = 0 }) {
   return (
     <span className="split-words" aria-label={text}>
       {words.map((w, i) => (
-        <span key={i} className="sw-mask" aria-hidden="true">
-          <span className="sw-word" style={{ '--i': i, '--d': `${delay}ms` }}>{w}</span>
+        // The space must sit outside the inline-block mask: trailing spaces
+        // inside an inline-block are collapsed, which glued words together.
+        <Fragment key={i}>
+          <span className="sw-mask" aria-hidden="true">
+            <span className="sw-word" style={{ '--i': i, '--d': `${delay}ms` }}>{w}</span>
+          </span>
           {i < words.length - 1 ? ' ' : ''}
-        </span>
+        </Fragment>
       ))}
     </span>
   );

@@ -31,7 +31,7 @@ const LABS = {
     title: 'Gaming Lab',
     kicker: 'Arena',
     desc: 'Real-time multiplayer matches',
-    rgb: '251, 146, 60',
+    rgb: '167, 139, 250',
     Motif: CrosshairMotif,
   },
   roadmaplab: {

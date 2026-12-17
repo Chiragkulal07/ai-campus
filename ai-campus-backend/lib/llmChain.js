@@ -3,16 +3,8 @@ const { ChatMistralAI } = require('@langchain/mistralai');
 
 function buildLLMChain() {
   const gemini = new ChatGoogleGenerativeAI({
-    model: process.env.GEMINI_MODEL || 'gemini-2.0-flash',
+    model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
     apiKey: process.env.GEMINI_API_KEY,
-    temperature: 0.7,
-    maxRetries: 0,
-    timeout: 8000,
-  });
-
-  const mistral = new ChatMistralAI({
-    model: process.env.MISTRAL_MODEL || 'mistral-large-latest',
-    apiKey: process.env.MISTRAL_API_KEY,
     temperature: 0.7,
     maxRetries: 0,
     timeout: 8000,
@@ -32,6 +24,17 @@ function buildLLMChain() {
       throw err;
     }
   };
+
+  // Mistral is an optional fallback: only used when its key is configured.
+  if (!process.env.MISTRAL_API_KEY) return gemini;
+
+  const mistral = new ChatMistralAI({
+    model: process.env.MISTRAL_MODEL || 'mistral-large-latest',
+    apiKey: process.env.MISTRAL_API_KEY,
+    temperature: 0.7,
+    maxRetries: 0,
+    timeout: 8000,
+  });
 
   const originalMistralInvoke = mistral.invoke.bind(mistral);
   mistral.invoke = async (...args) => {

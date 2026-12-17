@@ -37,6 +37,11 @@ const BULLET_RANGE = 900;
 const BULLET_STEP = 8;
 const HIT_RADIUS = 18;
 const MOVE_SPEED = 4;
+const { stepPlayer } = require('./lib/campusMap');
+
+// Quick reactions a campus player can show above their robot.
+const EMOTES = new Set(['wave', 'cheer', 'fire', 'idea']);
+const EMOTE_COOLDOWN_MS = 800;
 
 // Helper functions
 function isPositionBlocked(x, y) {
@@ -220,6 +225,15 @@ function initSocket(io) {
       if (dx !== player.dx || dy !== player.dy) worldDirty = true;
       player.dx = dx;
       player.dy = dy;
+    });
+
+    socket.on('emote', (emote) => {
+      const player = players[socket.id];
+      if (!player || !EMOTES.has(emote)) return;
+      const now = Date.now();
+      if (now - (player.lastEmoteAt || 0) < EMOTE_COOLDOWN_MS) return;
+      player.lastEmoteAt = now;
+      io.emit('player-emote', { id: socket.id, emote });
     });
 
     // Voice + video signaling
@@ -422,9 +436,8 @@ function initSocket(io) {
     for (const id in players) {
       const player = players[id];
       if (player.dx !== 0 || player.dy !== 0) {
-        player.x += player.dx * MOVE_SPEED;
-        player.y += player.dy * MOVE_SPEED;
-        somethingMoved = true;
+        // Stays on the islands and out of buildings; slides along edges.
+        if (stepPlayer(player, MOVE_SPEED)) somethingMoved = true;
       }
     }
     if (somethingMoved || worldDirty) {

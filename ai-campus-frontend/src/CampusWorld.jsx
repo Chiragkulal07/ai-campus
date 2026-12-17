@@ -2,20 +2,30 @@ import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import PlayerCharacter from './PlayerCharacter';
 import LabPortal from './LabPortal';
 import MediaDock from './MediaDock';
-import voxelBg from './assets/voxel_world_2x.png';
+import CampusScene from './CampusScene';
+import CampusMinimap from './CampusMinimap';
+import { WORLD_WIDTH, WORLD_HEIGHT, isWalkable, EMOTES } from './campusMap';
 
-// World virtual dimensions based on the 2x upscaled voxel art
-const WORLD_WIDTH = 1986;
-const WORLD_HEIGHT = 890;
+// Clickable area over each lab building (world px), used for hover + click.
+const BUILDING_HIT = {
+  gaminglab: { left: 395, top: 110, width: 330, height: 280, name: 'Gaming Lab' },
+  roadmaplab: { left: 1375, top: 160, width: 310, height: 300, name: 'Roadmap Lab' },
+};
 
 // Key landmark coordinates on the floating islands diorama
 const GAMING_LAB_POS = { x: 550, y: 390 };
 const ROADMAP_LAB_POS = { x: 1530, y: 470 };
 const SPAWN_POS = { x: 1040, y: 480 };
 
+// The camera only shows the band between these lines (trims empty sky above
+// and below the island so the campus fills the screen).
+const VIEW_TOP = 40;
+const VIEW_BOTTOM = 860;
+
 const ENTER_RADIUS = 260;          // distance at which a lab's entry card appears
 const AWARE_RANGE = 900;           // beyond ENTER_RADIUS + this, a lab is at minimum glow
-const LAB_RGB = { gaminglab: '251, 146, 60', roadmaplab: '94, 234, 212' };
+// Matches the colours of the lab buildings in the voxel art (violet / teal).
+const LAB_RGB = { gaminglab: '167, 139, 250', roadmaplab: '94, 234, 212' };
 const LAB_POS = { gaminglab: GAMING_LAB_POS, roadmaplab: ROADMAP_LAB_POS };
 
 // 0 when far away, 1 at the entry radius — drives the gradual glow.
@@ -35,7 +45,9 @@ function CampusWorld({
   isMicOn = false,
   toggleMic = () => {},
   isVideoOn = false,
-  toggleVideo = () => {}
+  toggleVideo = () => {},
+  emotes = {},
+  sendEmote = () => {}
 }) {
   const [viewport, setViewport] = useState({ w: window.innerWidth, h: window.innerHeight });
   const containerRef = useRef(null);
@@ -62,11 +74,13 @@ function CampusWorld({
 
   const [hoveredLab, setHoveredLab] = useState(null); // lab being previewed (hover)
   const [travelLab, setTravelLab] = useState(null);   // lab we are auto-walking to
+  const [marker, setMarker] = useState(null);         // where a click sent us: { x, y, ok, key }
 
   // Stop automated click-move pathing
   const stopClickMove = useCallback(() => {
     clickTargetRef.current = null;
     setTravelLab(null);
+    setMarker((m) => (m && m.ok ? null : m));
     if (clickIntervalRef.current) {
       clearInterval(clickIntervalRef.current);
       clickIntervalRef.current = null;
@@ -134,31 +148,15 @@ function CampusWorld({
     myPlayerRef.current = myPlayer;
   }, [myPlayer]);
 
-  // Viewport scale & offset calculation
-  // Keeps the floating island diorama perfectly framed and centered
+  // Camera: scale the world so it always covers the visible area (no empty
+  // bands), then follow the player, clamped to the clean part of the art.
   const scale = useMemo(() => {
-    return Math.max(0.85, Math.min(1.2, viewport.w / WORLD_WIDTH));
-  }, [viewport.w]);
+    const cover = Math.max(viewport.h / (VIEW_BOTTOM - VIEW_TOP), viewport.w / WORLD_WIDTH);
+    return Math.min(1.6, cover);
+  }, [viewport.w, viewport.h]);
 
-  // Center camera on player with smooth bounds clamping
-  const scaledWorldW = WORLD_WIDTH * scale;
-  const scaledWorldH = WORLD_HEIGHT * scale;
-
-  let targetOffsetX = viewport.w / 2 - myPlayer.x * scale;
-  let targetOffsetY = viewport.h / 2 - myPlayer.y * scale;
-
-  // If the world is smaller than viewport, center it
-  if (scaledWorldW <= viewport.w) {
-    targetOffsetX = (viewport.w - scaledWorldW) / 2;
-  } else {
-    targetOffsetX = Math.min(0, Math.max(viewport.w - scaledWorldW, targetOffsetX));
-  }
-
-  if (scaledWorldH <= viewport.h) {
-    targetOffsetY = (viewport.h - scaledWorldH) / 2;
-  } else {
-    targetOffsetY = Math.min(0, Math.max(viewport.h - scaledWorldH, targetOffsetY));
-  }
+  const targetOffsetX = Math.min(0, Math.max(viewport.w - WORLD_WIDTH * scale, viewport.w / 2 - myPlayer.x * scale));
+  const targetOffsetY = Math.min(-VIEW_TOP * scale, Math.max(viewport.h - VIEW_BOTTOM * scale, viewport.h / 2 - myPlayer.y * scale));
 
   // Distance checks for interactive terminals
   const distToGaming = Math.hypot(myPlayer.x - GAMING_LAB_POS.x, myPlayer.y - GAMING_LAB_POS.y);
@@ -174,6 +172,11 @@ function CampusWorld({
         stopClickMove();
       }
       if (e.repeat || ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target?.tagName)) return;
+      const emoteIndex = ['1', '2', '3', '4'].indexOf(e.key);
+      if (emoteIndex !== -1) {
+        sendEmote(EMOTES[emoteIndex].id);
+        return;
+      }
       if (e.key === 'Enter' || e.key === 'e' || e.key === 'E') {
         if (isNearGaming) {
           onEnterBuilding('gaminglab', 'Gaming Lab');
@@ -184,7 +187,7 @@ function CampusWorld({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isNearGaming, isNearRoadmap, onEnterBuilding, stopClickMove]);
+  }, [isNearGaming, isNearRoadmap, onEnterBuilding, stopClickMove, sendEmote]);
 
   // Ambient Floating Sparks / Particle Canvas
   useEffect(() => {
@@ -201,7 +204,7 @@ function CampusWorld({
       speedX: (Math.random() - 0.5) * 0.2,
       opacity: Math.random() * 0.7 + 0.2,
       pulseSpeed: Math.random() * 0.02 + 0.01,
-      color: Math.random() > 0.5 ? '#c084fc' : Math.random() > 0.3 ? '#22d3ee' : '#fde047'
+      color: Math.random() > 0.5 ? '#a78bfa' : Math.random() > 0.3 ? '#5eead4' : '#fcd34d'
     }));
 
     const render = () => {
@@ -240,6 +243,8 @@ function CampusWorld({
     clickTargetRef.current = target;
     setTravelLab(labId);
     if (clickIntervalRef.current) clearInterval(clickIntervalRef.current);
+    let last = null;
+    let stuckTicks = 0;
 
     const step = () => {
       const t = clickTargetRef.current;
@@ -249,7 +254,12 @@ function CampusWorld({
       const dy = t.y - current.y;
       const dist = Math.hypot(dx, dy);
 
-      if (dist < stopRadius) {
+      // Blocked by an edge or a wall for a while: give up instead of pushing forever.
+      const moved = !last || Math.hypot(current.x - last.x, current.y - last.y) > 0.5;
+      stuckTicks = moved ? 0 : stuckTicks + 1;
+      last = { x: current.x, y: current.y };
+
+      if (dist < stopRadius || stuckTicks > 8) {
         stopClickMove();
         heldKeys.current.right = false;
         heldKeys.current.left = false;
@@ -274,8 +284,25 @@ function CampusWorld({
   const handleWorldClick = useCallback((e) => {
     if (e.target.closest('button, .lp-hotspot')) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    walkTo({ x: (e.clientX - rect.left) / scale, y: (e.clientY - rect.top) / scale });
+    const target = { x: (e.clientX - rect.left) / scale, y: (e.clientY - rect.top) / scale };
+    const ok = isWalkable(target.x, target.y);
+    setMarker({ ...target, ok, key: Date.now() });
+    if (ok) walkTo(target);
   }, [scale, walkTo]);
+
+  // Walk to any world point (used by the mini-map).
+  const walkToPoint = useCallback((target) => {
+    const ok = isWalkable(target.x, target.y);
+    setMarker({ ...target, ok, key: Date.now() });
+    if (ok) walkTo(target);
+  }, [walkTo]);
+
+  // An off-island marker fades on its own.
+  useEffect(() => {
+    if (!marker || marker.ok) return undefined;
+    const t = setTimeout(() => setMarker(null), 900);
+    return () => clearTimeout(t);
+  }, [marker]);
 
   // Walk to a lab's entrance; stops once inside its entry radius.
   const travelToLab = useCallback((labId) => {
@@ -298,57 +325,62 @@ function CampusWorld({
     children: label,
   });
 
+  const othersOnline = Math.max(0, players.length - (myPlayerId ? 1 : 0));
+
+  // The lab that is "awake": hovered, or the one you are standing at.
+  const litLab = hoveredLab || (isNearGaming ? 'gaminglab' : isNearRoadmap ? 'roadmaplab' : null);
+
   return (
-    <div ref={containerRef} style={{
-      position: 'absolute',
-      inset: 0,
-      overflow: 'hidden',
-      zIndex: 0,
-      backgroundColor: '#04060e',
-      backgroundImage: `
-        radial-gradient(ellipse at 50% 40%, rgba(88, 28, 135, 0.15) 0%, transparent 70%),
-        radial-gradient(circle at 80% 30%, rgba(14, 165, 233, 0.12) 0%, transparent 60%),
-        radial-gradient(circle at 20% 70%, rgba(147, 51, 234, 0.1) 0%, transparent 60%)
-      `,
-    }}>
-
-
+    <div ref={containerRef} className="campus-root">
       {/* Main Diorama World Plane */}
       <div
+        className={`campus-world ${litLab ? `lit-${litLab}` : ''}`}
         onClick={handleWorldClick}
         style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
           width: `${WORLD_WIDTH}px`,
           height: `${WORLD_HEIGHT}px`,
-          transformOrigin: '0 0',
           transform: `translate(${targetOffsetX}px, ${targetOffsetY}px) scale(${scale})`,
-          transition: 'transform 0.12s linear',
-          backgroundImage: `url(${voxelBg})`,
-          backgroundSize: '100% 100%',
-          backgroundRepeat: 'no-repeat',
-          imageRendering: 'auto',
-          cursor: 'crosshair',
+          // Buildings wake up (lights, glow) as you walk towards them.
+          '--glow-gaming': proximity(distToGaming).toFixed(2),
+          '--glow-roadmap': proximity(distToRoadmap).toFixed(2),
         }}
       >
-        {/* Ambient Cosmic Particles Canvas */}
-        <canvas
-          ref={canvasRef}
-          width={WORLD_WIDTH}
-          height={WORLD_HEIGHT}
-          style={{
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            width: '100%',
-            height: '100%',
-            pointerEvents: 'none',
-            zIndex: 4,
-          }}
-        />
+        <CampusScene />
 
-        {/* ── Lab portals: floor rig + holographic card when the player is near ── */}
+        {/* Lab buildings: hover to light up, click to walk there (or enter when close) */}
+        {Object.entries(BUILDING_HIT).map(([lab, box]) => {
+          const near = lab === 'gaminglab' ? isNearGaming : isNearRoadmap;
+          return (
+            <button
+              key={lab}
+              type="button"
+              className="campus-building-hit"
+              style={{ left: box.left, top: box.top, width: box.width, height: box.height }}
+              aria-label={near ? `Enter ${box.name}` : `Walk to ${box.name}`}
+              onMouseEnter={() => setHoveredLab(lab)}
+              onMouseLeave={() => setHoveredLab(null)}
+              onFocus={() => setHoveredLab(lab)}
+              onBlur={() => setHoveredLab(null)}
+              onClick={() => (near ? onEnterBuilding(lab, box.name) : travelToLab(lab))}
+            />
+          );
+        })}
+
+        {/* Where a click sent you (or a cross when that spot is off the islands) */}
+        {marker && (
+          <div
+            key={marker.key}
+            className={`campus-marker ${marker.ok ? 'is-ok' : 'is-blocked'}`}
+            style={{ left: marker.x, top: marker.y }}
+            aria-hidden="true"
+          >
+            {!marker.ok && <span className="campus-marker-x">✕</span>}
+          </div>
+        )}
+
+        {/* Ambient particles */}
+        <canvas ref={canvasRef} className="campus-particles" width={WORLD_WIDTH} height={WORLD_HEIGHT} />
+
         {/* Guide route: previews the way to a hovered lab, and shows it while travelling */}
         {(() => {
           const routeLab = travelLab || hoveredLab;
@@ -406,37 +438,7 @@ function CampusWorld({
           onEnter={() => onEnterBuilding('roadmaplab', 'Roadmap Lab')}
         />
 
-        {/* ── Central Circular Hub & Portal Floor Ring ── */}
-        <div style={{
-          position: 'absolute',
-          left: SPAWN_POS.x,
-          top: SPAWN_POS.y,
-          transform: 'translate(-50%, -50%)',
-          width: '74px',
-          height: '32px',
-          borderRadius: '50%',
-          background: 'radial-gradient(ellipse at center, rgba(56, 189, 248, 0.4) 0%, rgba(6, 182, 212, 0.15) 60%, transparent 80%)',
-          border: '2px solid rgba(56, 189, 248, 0.85)',
-          boxShadow: '0 0 25px rgba(56, 189, 248, 0.9), inset 0 0 12px rgba(56, 189, 248, 0.6)',
-          animation: 'centralPortalPulse 2s ease-in-out infinite alternate',
-          pointerEvents: 'none',
-          zIndex: 5
-        }}>
-          {/* Concentric Energy Aura Wave */}
-          <div style={{
-            position: 'absolute',
-            top: '-6px',
-            left: '-6px',
-            right: '-6px',
-            bottom: '-6px',
-            borderRadius: '50%',
-            border: '1px solid rgba(34, 211, 238, 0.4)',
-            animation: 'waveExpand 3s linear infinite',
-            pointerEvents: 'none'
-          }} />
-        </div>
-
-        {/* ── Render Multiplayer Characters ── */}
+        {/* Players */}
         {players.map((p) => {
           const effectivePlayer = toWorldPlayer(p);
           return (
@@ -445,16 +447,17 @@ function CampusWorld({
               player={effectivePlayer}
               isMe={p.id === myPlayerId}
               isSpeaking={speakingPeerIds.includes(p.id)}
+              emote={emotes[p.id]}
               videoStream={p.id === myPlayerId ? myVideoStream : remoteVideoStreams[p.id]}
             />
           );
         })}
 
-        {/* ── Mic & camera dock, just under MY character's feet ── */}
+        {/* Mic & camera dock, just under my robot's feet */}
         {myPlayerId && (
           <MediaDock
             x={myPlayer.x}
-            y={myPlayer.y + 24}
+            y={myPlayer.y + 16}
             isMicOn={isMicOn}
             isVideoOn={isVideoOn}
             toggleMic={toggleMic}
@@ -463,79 +466,66 @@ function CampusWorld({
         )}
       </div>
 
-      {/* ── On-Screen Directional D-pad Movement HUD (Bottom-Right) ── */}
-      <div style={{
-        position: 'absolute',
-        bottom: '20px',
-        right: '20px',
-        zIndex: 100,
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        gap: '4px',
-        background: 'rgba(14, 19, 29, 0.85)',
-        backdropFilter: 'blur(12px)',
-        WebkitBackdropFilter: 'blur(12px)',
-        border: '1px solid var(--border)',
-        borderRadius: 'var(--radius-lg)',
-        padding: '10px 10px 8px',
-        boxShadow: 'var(--shadow)'
-      }}>
-        {/* Up row */}
-        <div style={{ display: 'flex', justifyContent: 'center' }}>
-          <button
-            {...makeBtn('up', '↑')}
-          />
-        </div>
-        {/* Middle row: left, down, right */}
-        <div style={{ display: 'flex', gap: '4px', justifyContent: 'center' }}>
-          <button
-            {...makeBtn('left', '←')}
-          />
-          <button
-            {...makeBtn('down', '↓')}
-          />
-          <button
-            {...makeBtn('right', '→')}
-          />
-        </div>
-        <p style={{ textAlign: 'center', color: 'var(--text-dim)', fontSize: '11px', marginTop: '4px', fontWeight: 500 }}>
-          WASD or click to move
-        </p>
+      {/* Soft fade at the edges so the art blends into the page */}
+      <div className="campus-vignette" aria-hidden="true" />
+
+      {/* Who's here */}
+      <div className="campus-hud campus-presence">
+        <span className={`campus-presence-dot ${othersOnline > 0 ? 'is-live' : ''}`} aria-hidden="true" />
+        {othersOnline === 0 ? 'Only you on campus right now' : `${othersOnline} ${othersOnline === 1 ? 'other person' : 'other people'} on campus`}
       </div>
 
-      <style>{`
-        .campus-dpad-btn {
-          width: 38px; height: 38px;
-          display: flex; align-items: center; justify-content: center;
-          font-size: 15px;
-          background: var(--surface-2);
-          border: 1px solid var(--border);
-          border-radius: 8px;
-          color: var(--text-muted);
-          user-select: none;
-          touch-action: none;
-          transition: background 0.12s, color 0.12s, border-color 0.12s;
-        }
-        .campus-dpad-btn:hover { background: var(--surface-3); color: var(--text-strong); border-color: var(--border-hover); }
-        .campus-dpad-btn:active { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent-border); }
-        .campus-kbd {
-          display: inline-flex; align-items: center; justify-content: center;
-          min-width: 20px; height: 20px; padding: 0 5px; margin: 0 3px;
-          border-radius: 5px; border: 1px solid var(--border-strong);
-          background: var(--surface-3); color: var(--text-strong);
-          font-family: var(--font-mono); font-size: 11px; font-weight: 600;
-        }
-        @keyframes centralPortalPulse {
-          0% { transform: translate(-50%, -50%) scale(1); opacity: 0.85; box-shadow: 0 0 20px rgba(56, 189, 248, 0.8); }
-          100% { transform: translate(-50%, -50%) scale(1.08); opacity: 1; box-shadow: 0 0 30px rgba(56, 189, 248, 1); }
-        }
-        @keyframes waveExpand {
-          0% { transform: scale(1); opacity: 0.8; }
-          100% { transform: scale(1.4); opacity: 0; }
-        }
-      `}</style>
+      {/* Mini-map: islands, labs and everyone on campus; click to travel */}
+      <CampusMinimap
+        players={players.map(toWorldPlayer)}
+        myPlayerId={myPlayerId}
+        view={{ x: -targetOffsetX / scale, y: -targetOffsetY / scale, w: viewport.w / scale, h: viewport.h / scale }}
+        litLab={litLab}
+        onPick={walkToPoint}
+      />
+
+      {/* Reactions everyone can see */}
+      <div className="campus-hud campus-emotes" role="group" aria-label="Reactions">
+        {EMOTES.map((em, i) => (
+          <button
+            key={em.id}
+            type="button"
+            className="campus-emote-btn"
+            onClick={() => sendEmote(em.id)}
+            aria-label={`${em.label} (key ${i + 1})`}
+            title={`${em.label} · ${i + 1}`}
+          >
+            <span aria-hidden="true">{em.icon}</span>
+            <kbd aria-hidden="true">{i + 1}</kbd>
+          </button>
+        ))}
+      </div>
+
+      {/* Controls hint (keyboard / mouse) */}
+      <div className="campus-hud campus-keys" aria-hidden="true">
+        <span className="campus-keys-group"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move</span>
+        <span className="campus-keys-group">Click to walk</span>
+        <span className="campus-keys-group"><kbd>E</kbd> Enter a lab</span>
+      </div>
+
+      {/* On-screen D-pad (touch screens) */}
+      <div className="campus-hud campus-dpad">
+        <button {...makeBtn('up', <Arrow rotate={0} />)} />
+        <div className="campus-dpad-row">
+          <button {...makeBtn('left', <Arrow rotate={-90} />)} />
+          <button {...makeBtn('down', <Arrow rotate={180} />)} />
+          <button {...makeBtn('right', <Arrow rotate={90} />)} />
+        </div>
+      </div>
     </div>
+  );
+}
+
+function Arrow({ rotate }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" style={{ transform: `rotate(${rotate}deg)` }} aria-hidden="true">
+      <path d="M12 19V5" /><path d="m5 12 7-7 7 7" />
+    </svg>
   );
 }
 

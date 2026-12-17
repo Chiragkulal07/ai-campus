@@ -663,3 +663,437 @@
     animation-iteration-count: 1 !important;
   }
 }
+
+/* ==========================================================================
+   Player robot (PlayerCharacter.jsx)
+   Anchored at the feet: (left, top) is where the robot stands.
+   ========================================================================== */
+.pc-root {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform: translate(-50%, -100%);
+  transition: left 0.1s linear, top 0.1s linear;
+  pointer-events: none;
+}
+
+.pc-body { position: relative; transform-origin: bottom center; margin-bottom: -6px; }
+.pc-body.is-idle .pc-sprite { animation: pcBob 1.6s ease-in-out infinite; }
+.pc-body.is-moving .pc-sprite { animation: pcStep 0.36s ease-in-out infinite; }
+.pc-sprite { display: block; overflow: visible; filter: drop-shadow(0 2px 0 rgba(0, 0, 0, 0.35)); }
+
+.pc-swing-a, .pc-swing-b { transform-box: fill-box; transform-origin: 50% 0; }
+.pc-swing-a { animation: pcSwing 0.36s ease-in-out infinite; }
+.pc-swing-b { animation: pcSwing 0.36s ease-in-out infinite reverse; }
+
+.pc-eye { animation: pcBlink 4.2s infinite; transform-box: fill-box; transform-origin: center; }
+.pc-bulb { transition: fill 0.2s ease; }
+.pc-bulb.is-speaking { filter: drop-shadow(0 0 4px #34d399); animation: pcPulse 0.8s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+
+/* Ring under your own robot, in your avatar colour */
+.pc-ring {
+  position: absolute;
+  bottom: -12px;
+  left: 50%;
+  width: 54px;
+  height: 18px;
+  margin-left: -27px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--pc-color) 80%, #fff);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--pc-color) 60%, transparent);
+  opacity: 0.85;
+  animation: pcRing 2.4s ease-in-out infinite;
+}
+
+/* Name tag */
+.pc-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(231, 229, 228, 0.14);
+  background: rgba(13, 11, 10, 0.78);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #f5f5f4;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+}
+.pc-root.is-me .pc-tag { border-color: color-mix(in srgb, var(--pc-color) 55%, transparent); }
+.pc-root.is-speaking .pc-tag { border-color: rgba(52, 211, 153, 0.6); }
+.pc-tag-you {
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #1c1204;
+  background: #fbbf24;
+}
+.pc-tag-voice { display: inline-flex; align-items: flex-end; gap: 1.5px; height: 10px; }
+.pc-tag-voice i { width: 2px; border-radius: 1px; background: #34d399; animation: pcVoice 0.9s ease-in-out infinite; }
+.pc-tag-voice i:nth-child(2) { animation-delay: 0.15s; }
+.pc-tag-voice i:nth-child(3) { animation-delay: 0.3s; }
+
+/* Camera tile above the tag */
+.pc-video {
+  width: 96px;
+  height: 72px;
+  margin-bottom: 6px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 2px solid color-mix(in srgb, var(--pc-color) 70%, #fff);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.55);
+  background: #151312;
+}
+.pc-video video { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+@keyframes pcBob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-1.5px); } }
+@keyframes pcStep { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2px); } }
+@keyframes pcSwing { 0%, 100% { transform: rotate(-24deg); } 50% { transform: rotate(24deg); } }
+@keyframes pcBlink { 0%, 94%, 100% { transform: scaleY(1); } 96% { transform: scaleY(0.15); } }
+@keyframes pcPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.25); } }
+@keyframes pcRing { 0%, 100% { transform: scale(1); opacity: 0.85; } 50% { transform: scale(1.08); opacity: 0.55; } }
+@keyframes pcVoice { 0%, 100% { height: 3px; } 50% { height: 10px; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .pc-sprite, .pc-swing-a, .pc-swing-b, .pc-eye, .pc-ring, .pc-bulb.is-speaking, .pc-tag-voice i { animation: none !important; }
+}
+
+/* ==========================================================================
+   Campus world frame + HUD (CampusWorld.jsx)
+   ========================================================================== */
+.campus-root {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  z-index: 0;
+  background: #070912;
+}
+
+.campus-world {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  transition: transform 0.12s linear;
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  cursor: crosshair;
+}
+
+.campus-particles {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.campus-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 50;
+  background:
+    linear-gradient(180deg, rgba(7, 9, 18, 0.55) 0%, transparent 14%, transparent 82%, rgba(7, 9, 18, 0.7) 100%),
+    radial-gradient(120% 90% at 50% 50%, transparent 60%, rgba(7, 9, 18, 0.55) 100%);
+}
+
+/* HUD panels: one shared glass style */
+.campus-hud {
+  position: absolute;
+  z-index: 100;
+  border-radius: 12px;
+  border: 1px solid rgba(231, 229, 228, 0.1);
+  background: rgba(13, 11, 10, 0.72);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+  color: #d6d3d1;
+  font-size: 13px;
+}
+
+.campus-presence {
+  bottom: 16px;
+  left: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 13px;
+  font-weight: 500;
+}
+.campus-presence-dot { width: 8px; height: 8px; border-radius: 50%; background: #78716c; }
+.campus-presence-dot.is-live { background: #34d399; box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.18); }
+
+.campus-keys {
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 6px;
+  white-space: nowrap;
+  color: #a8a29e;
+}
+.campus-keys-group { display: inline-flex; align-items: center; gap: 4px; padding: 0 12px; }
+.campus-keys-group + .campus-keys-group { border-left: 1px solid rgba(231, 229, 228, 0.1); }
+.campus-keys kbd {
+  min-width: 22px;
+  height: 22px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0 5px;
+  border-radius: 6px;
+  border: 1px solid rgba(231, 229, 228, 0.16);
+  border-bottom-width: 2px;
+  background: #1c1a18;
+  font: 600 11.5px var(--font, 'Inter', sans-serif);
+  color: #f5f5f4;
+}
+.campus-keys-group kbd:last-of-type { margin-right: 4px; }
+
+.campus-dpad {
+  right: 16px;
+  bottom: 16px;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 8px;
+  border-radius: 16px;
+}
+.campus-dpad-row { display: flex; gap: 5px; }
+.campus-dpad-btn {
+  width: 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  border-radius: 11px;
+  border: 1px solid rgba(231, 229, 228, 0.12);
+  background: #1c1a18;
+  color: #d6d3d1;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+.campus-dpad-btn:active { background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.5); color: #fcd34d; }
+
+/* Touch screens get the D-pad; keyboard + mouse users get the key hint */
+@media (hover: none), (pointer: coarse) {
+  .campus-dpad { display: flex; }
+  .campus-keys { display: none; }
+}
+@media (max-width: 720px) {
+  .campus-keys { display: none; }
+  .campus-presence { top: 12px; bottom: auto; left: 12px; font-size: 12.5px; padding: 8px 11px; }
+}
+
+/* ==========================================================================
+   Campus scene (CampusScene.jsx)
+   ========================================================================== */
+.campus-scene { position: absolute; inset: 0; display: block; pointer-events: none; }
+.campus-scene .cs-sign { font: 600 12.5px var(--font, 'Inter', sans-serif); letter-spacing: 0.01em; }
+.campus-scene .cs-star { animation: csTwinkle 3.6s ease-in-out infinite; }
+.campus-scene .cs-lamp-glow { animation: csFlicker 4s ease-in-out infinite; }
+.campus-scene .cs-holo { animation: csSpin 9s linear infinite; }
+.campus-scene .cs-bob { animation: csBob 3.2s ease-in-out infinite; }
+.campus-scene .cs-float { animation: csBob 6s ease-in-out infinite; }
+.campus-scene .cs-neon { filter: drop-shadow(0 0 4px currentColor); }
+.campus-scene .cs-beacon { filter: drop-shadow(0 0 6px #5eead4); }
+.campus-scene .cs-beacon-ring { animation: csPing 2.4s ease-out infinite; }
+.campus-scene .cs-pad { animation: csPad 2.6s ease-in-out infinite; }
+.campus-scene .cs-win { animation: csWin 5s ease-in-out infinite; }
+
+@keyframes csTwinkle { 0%, 100% { opacity: 0.25; } 50% { opacity: 0.95; } }
+@keyframes csFlicker { 0%, 100% { opacity: 1; } 45% { opacity: 0.85; } 50% { opacity: 0.65; } 55% { opacity: 0.9; } }
+@keyframes csSpin { 0% { transform: scaleX(1); } 50% { transform: scaleX(0.55); } 100% { transform: scaleX(1); } }
+@keyframes csBob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+@keyframes csPing { 0% { transform: scale(1); opacity: 0.9; } 100% { transform: scale(3.2); opacity: 0; } }
+@keyframes csPad { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.06); opacity: 0.6; } }
+@keyframes csWin { 0%, 100% { opacity: 0.75; } 50% { opacity: 0.5; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .campus-scene * { animation: none !important; }
+}
+
+/* ==========================================================================
+   Campus interactivity: waking buildings, flows, drones, map, reactions
+   ========================================================================== */
+
+/* Buildings brighten as you walk towards them (--glow-* is 0…1, set by
+   CampusWorld), and light up fully when hovered or when you're at the door. */
+.campus-scene .cs-bld { transition: filter 0.45s ease; }
+.campus-scene .cs-bld-gaming { filter: brightness(calc(0.78 + var(--glow-gaming, 0) * 0.32)); }
+.campus-scene .cs-bld-roadmap { filter: brightness(calc(0.78 + var(--glow-roadmap, 0) * 0.32)); }
+.campus-scene .cs-pool { transform-box: fill-box; transform-origin: center; transition: opacity 0.45s ease, transform 0.45s ease; }
+.campus-scene .cs-bld-gaming .cs-pool { opacity: calc(0.45 + var(--glow-gaming, 0) * 0.55); }
+.campus-scene .cs-bld-roadmap .cs-pool { opacity: calc(0.45 + var(--glow-roadmap, 0) * 0.55); }
+
+.campus-world.lit-gaminglab .cs-bld-gaming {
+  filter: brightness(1.22) drop-shadow(0 0 24px rgba(167, 139, 250, 0.45));
+}
+.campus-world.lit-roadmaplab .cs-bld-roadmap {
+  filter: brightness(1.22) drop-shadow(0 0 24px rgba(94, 234, 212, 0.4));
+}
+.campus-world.lit-gaminglab .cs-bld-gaming .cs-pool,
+.campus-world.lit-roadmaplab .cs-bld-roadmap .cs-pool { opacity: 1; transform: scale(1.15); }
+
+/* Energy flowing from the plaza to each lab */
+.campus-scene .cs-flow-dash { stroke-dasharray: 3 15; animation: csFlow 1.4s linear infinite; opacity: 0.75; }
+.campus-scene .cs-flow-orb { filter: drop-shadow(0 0 5px currentColor); }
+@keyframes csFlow { to { stroke-dashoffset: -18; } }
+
+/* Drones */
+.campus-scene .cs-drone-bob { animation: csBob 1.8s ease-in-out infinite; }
+.campus-scene .cs-rotor { transform-box: fill-box; transform-origin: center; animation: csRotor 0.12s linear infinite; }
+.campus-scene .cs-drone-light { filter: drop-shadow(0 0 4px currentColor); animation: csBlink 1.2s steps(2, jump-none) infinite; }
+@keyframes csRotor { 50% { transform: scaleX(0.35); } }
+@keyframes csBlink { 50% { opacity: 0.25; } }
+
+/* Shooting stars: brief streaks with long pauses */
+.campus-scene .cs-shoot { stroke: url(#shootGrad); stroke-width: 2; stroke-linecap: round; opacity: 0; }
+.campus-scene .cs-shoot-1 { animation: csShoot1 9s ease-out infinite 2s; }
+.campus-scene .cs-shoot-2 { animation: csShoot2 13s ease-out infinite 7s; }
+@keyframes csShoot1 {
+  0% { transform: translate(260px, 40px); opacity: 0; }
+  2% { opacity: 1; }
+  9% { transform: translate(620px, 160px); opacity: 0; }
+  100% { transform: translate(620px, 160px); opacity: 0; }
+}
+@keyframes csShoot2 {
+  0% { transform: translate(1150px, 20px); opacity: 0; }
+  2% { opacity: 0.9; }
+  8% { transform: translate(1480px, 130px); opacity: 0; }
+  100% { transform: translate(1480px, 130px); opacity: 0; }
+}
+
+/* Invisible click/hover target over each lab building */
+.campus-building-hit {
+  position: absolute;
+  z-index: 5;
+  padding: 0;
+  border: 0;
+  border-radius: 24px;
+  background: transparent;
+  cursor: pointer;
+}
+.campus-building-hit:focus-visible { outline: 2px dashed rgba(252, 211, 77, 0.7); outline-offset: -8px; }
+
+/* Click-to-walk marker */
+.campus-marker {
+  position: absolute;
+  z-index: 6;
+  width: 46px;
+  height: 22px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  pointer-events: none;
+}
+.campus-marker.is-ok {
+  border: 2px solid rgba(251, 191, 36, 0.85);
+  box-shadow: 0 0 14px rgba(251, 191, 36, 0.35), inset 0 0 10px rgba(251, 191, 36, 0.25);
+  animation: campusMarker 1.1s ease-out infinite;
+}
+.campus-marker.is-blocked { display: grid; place-items: center; animation: campusMarkerOut 0.9s ease-out forwards; }
+.campus-marker-x { color: #f87171; font: 700 18px/1 var(--font, 'Inter', sans-serif); text-shadow: 0 0 8px rgba(248, 113, 113, 0.6); }
+@keyframes campusMarker { 0% { transform: translate(-50%, -50%) scale(0.6); opacity: 1; } 100% { transform: translate(-50%, -50%) scale(1.35); opacity: 0.2; } }
+@keyframes campusMarkerOut { 0% { transform: translate(-50%, -50%) scale(0.6); opacity: 0; } 25% { transform: translate(-50%, -50%) scale(1.1); opacity: 1; } 100% { transform: translate(-50%, -50%) scale(1); opacity: 0; } }
+
+/* Mini-map */
+.campus-minimap {
+  top: 16px;
+  right: 16px;
+  width: 236px;
+  padding: 8px;
+}
+.campus-minimap svg { display: block; width: 100%; height: auto; cursor: pointer; }
+.campus-minimap .mm-island { fill: #1f3029; stroke: #2f4a3d; stroke-width: 6; }
+.campus-minimap .mm-path { stroke: #4a433b; stroke-width: 26; stroke-linecap: round; }
+.campus-minimap .mm-plaza { fill: #3a342d; }
+.campus-minimap .mm-lab { opacity: 0.7; transition: opacity 0.3s ease, filter 0.3s ease; }
+.campus-minimap .mm-lab.is-lit { opacity: 1; filter: drop-shadow(0 0 6px currentColor); }
+.campus-minimap .mm-view { fill: rgba(231, 229, 228, 0.04); stroke: rgba(231, 229, 228, 0.45); stroke-width: 6; rx: 14; }
+.campus-minimap .mm-other { fill: #e7e5e4; stroke: #0d0b0a; stroke-width: 8; }
+.campus-minimap .mm-me { fill: #fbbf24; stroke: #0d0b0a; stroke-width: 8; }
+.campus-minimap .mm-me-ping { fill: none; stroke: #fbbf24; stroke-width: 6; animation: mmPing 1.8s ease-out infinite; }
+@keyframes mmPing { 0% { transform: scale(1); opacity: 0.9; } 100% { transform: scale(3); opacity: 0; } }
+
+/* Reactions bar */
+.campus-emotes {
+  right: 16px;
+  bottom: 16px;
+  display: flex;
+  gap: 4px;
+  padding: 5px;
+}
+.campus-emote-btn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  font-size: 19px;
+  line-height: 1;
+  cursor: pointer;
+  transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+.campus-emote-btn:hover { background: rgba(231, 229, 228, 0.07); border-color: rgba(231, 229, 228, 0.12); transform: translateY(-2px); }
+.campus-emote-btn:active { transform: scale(0.92); }
+.campus-emote-btn:focus-visible { outline: 2px solid #fbbf24; outline-offset: 1px; }
+.campus-emote-btn kbd {
+  position: absolute;
+  right: 2px;
+  bottom: 1px;
+  font: 600 9px/1 var(--font-mono, ui-monospace, monospace);
+  color: #78716c;
+}
+
+/* Reaction bubble above a robot */
+.pc-emote {
+  position: absolute;
+  bottom: 104px;
+  left: 50%;
+  margin-left: -19px;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50% 50% 50% 50%;
+  border: 1px solid rgba(231, 229, 228, 0.18);
+  background: rgba(20, 17, 15, 0.92);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+  font-size: 20px;
+  line-height: 1;
+  transform-origin: bottom center;
+  animation: pcEmote 2.6s cubic-bezier(0.2, 0.9, 0.3, 1.2) forwards;
+}
+@keyframes pcEmote {
+  0% { transform: scale(0.2) translateY(8px); opacity: 0; }
+  12% { transform: scale(1.12) translateY(0); opacity: 1; }
+  20% { transform: scale(1); }
+  80% { transform: translateY(-6px); opacity: 1; }
+  100% { transform: translateY(-16px); opacity: 0; }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .campus-emotes { bottom: 150px; flex-direction: column; }
+  .campus-emote-btn kbd { display: none; }
+}
+@media (max-width: 720px) {
+  .campus-minimap { top: 12px; right: 12px; width: 150px; padding: 6px; }
+  .campus-emotes { right: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .campus-marker, .pc-emote, .campus-minimap .mm-me-ping { animation: none !important; }
+}

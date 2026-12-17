@@ -1,13 +1,15 @@
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
-import { ReactFlow, Background, Panel, useNodesState, useReactFlow, Handle, Position } from '@xyflow/react';
+import { ReactFlow, Background, Panel, useNodesState, useReactFlow, useNodesInitialized, Handle, Position } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import './roadmap.css';
 import { API_URL } from './config';
 import { readJson } from './utils';
 
+const NODE_WIDTH = 230;
+
 // Assigns each node an (x, y) position based on its depth in the
 // dependency graph (longest path from any root), so prerequisites
-// always render to the left of what depends on them.
+// always sit above what depends on them — the path reads top to bottom.
 function computeLayout(nodes, edges) {
   const level = {};
   nodes.forEach((n) => { level[n.id] = 0; });
@@ -16,26 +18,26 @@ function computeLayout(nodes, edges) {
       if (level[e.target] < level[e.source] + 1) level[e.target] = level[e.source] + 1;
     });
   }
-  const columns = {};
+  const rows = {};
   nodes.forEach((n) => {
     const lvl = level[n.id];
-    if (!columns[lvl]) columns[lvl] = [];
-    columns[lvl].push(n.id);
+    if (!rows[lvl]) rows[lvl] = [];
+    rows[lvl].push(n.id);
   });
 
-  const xGap = 280, yGap = 150;
+  const xGap = NODE_WIDTH + 56, yGap = 200;
   const positions = {};
-  Object.keys(columns).forEach((lvl) => {
-    const ids = columns[lvl];
+  Object.keys(rows).forEach((lvl) => {
+    const ids = rows[lvl];
     ids.forEach((id, i) => {
-      positions[id] = { x: Number(lvl) * xGap, y: i * yGap - ((ids.length - 1) * yGap) / 2 };
+      positions[id] = { x: i * xGap - ((ids.length - 1) * xGap) / 2, y: Number(lvl) * yGap };
     });
   });
   return positions;
 }
 
-// Computes completed vs current vs locked visual hierarchy based on
-// graph dependencies and the currently selected node.
+// Computes passed vs selected vs ahead based on graph dependencies and the
+// currently selected step ("you are here" on the route).
 function computeNodeStatuses(nodes, edges, selectedNodeId) {
   const level = {};
   nodes.forEach((n) => { level[n.id] = 0; });
@@ -109,71 +111,26 @@ function getCleanDomain(url) {
   }
 }
 
-// Custom larger, legible Roadmap Node with visual hierarchy
+const SUGGESTED_TOPICS = ['Machine Learning', 'Full-Stack Web Dev', 'System Design', 'UI/UX Design', 'Data Engineering', 'DevOps & Cloud'];
+
+// A step on the route: station marker, step number, title and a short description.
 function RoadmapNode({ data }) {
   const { label, description, stepNumber, status = 'locked', isSelected, level = 0 } = data;
-  const isCurrent = status === 'current' || isSelected;
 
   return (
     <div
-      className={`roadmap-node-card status-${status} ${isCurrent ? 'is-selected' : ''}`}
-      style={{ '--enter-delay': `${120 + level * 110}ms` }}
+      className={`rm-node status-${status} ${isSelected ? 'is-selected' : ''}`}
+      style={{ '--enter-delay': `${120 + level * 90}ms`, width: NODE_WIDTH }}
     >
-      <Handle
-        type="target"
-        position={Position.Left}
-        className="node-custom-handle"
-      />
-
-      <div className="node-meta-row">
-        <span className="node-step-label">
-          {stepNumber != null ? String(stepNumber).padStart(2, '0') : '—'}
-        </span>
-        <div className="node-status-badge">
-          {status === 'completed' && (
-            <>
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-              <span>Done</span>
-            </>
-          )}
-          {status === 'current' && (
-            <>
-              <span className="pulse-indicator-dot" />
-              <span>Current</span>
-            </>
-          )}
-          {status === 'locked' && (
-            <>
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-              </svg>
-              <span>Upcoming</span>
-            </>
-          )}
-          {status === 'available' && (
-            <span>Ready</span>
-          )}
-        </div>
+      <Handle type="target" position={Position.Top} className="rm-node-handle" />
+      <div className="rm-node-head">
+        <span className="rm-node-station" aria-hidden="true" />
+        <span className="rm-node-step">Step {stepNumber}</span>
+        {isSelected && <span className="rm-node-here">You are here</span>}
       </div>
-
-      <h4 className="node-card-title">{label}</h4>
-
-      {description && (
-        <p className="node-card-desc">{description}</p>
-      )}
-
-      {isCurrent && (
-        <div className="node-active-bar" />
-      )}
-
-      <Handle
-        type="source"
-        position={Position.Right}
-        className="node-custom-handle"
-      />
+      <h4 className="rm-node-title">{label}</h4>
+      {description && <p className="rm-node-desc">{description}</p>}
+      <Handle type="source" position={Position.Bottom} className="rm-node-handle" />
     </div>
   );
 }
@@ -183,18 +140,50 @@ const nodeTypes = {
   default: RoadmapNode,
 };
 
+// Readable zoom for the step cards; the whole route never shrinks below this on load.
+const READ_ZOOM = 0.95;
+
 function RoadmapCanvasControls({ selectedNodeId }) {
-  const { getNode, getZoom, setCenter, fitView } = useReactFlow();
+  const { getNode, getNodes, getZoom, setCenter, fitView } = useReactFlow();
+  const nodesReady = useNodesInitialized();
+  const openedRef = useRef(false);
+  const followedRef = useRef(selectedNodeId);
+
+  // Opening view: frame the first few steps at a readable size instead of
+  // squeezing the whole (often very tall) route onto one screen.
+  useEffect(() => {
+    if (!nodesReady || openedRef.current) return;
+    openedRef.current = true;
+    const all = getNodes();
+    const top = Math.min(...all.map((n) => n.position.y));
+    const firstRows = all.filter((n) => n.position.y <= top + 400);
+    fitView({ nodes: firstRows, padding: 0.35, minZoom: 0.6, maxZoom: READ_ZOOM });
+  }, [nodesReady, getNodes, fitView]);
+
+  // Keep the selected step in view when it changes (card click or prev/next).
+  useEffect(() => {
+    if (!nodesReady || !openedRef.current || !selectedNodeId) return;
+    if (followedRef.current === selectedNodeId) return; // first step is already framed by the opening view
+    followedRef.current = selectedNodeId;
+    const node = getNode(selectedNodeId);
+    if (!node) return;
+    const width = node.measured?.width || NODE_WIDTH;
+    const height = node.measured?.height || 120;
+    setCenter(node.position.x + width / 2, node.position.y + height / 2, {
+      zoom: Math.max(getZoom(), 0.6),
+      duration: 450,
+    });
+  }, [selectedNodeId, nodesReady, getNode, getZoom, setCenter]);
 
   const zoomAroundSelected = (direction) => {
     const node = selectedNodeId ? getNode(selectedNodeId) : null;
     if (!node) {
-      fitView({ duration: 400, padding: 0.1 });
+      fitView({ duration: 400, padding: 0.12 });
       return;
     }
 
-    const width = node.measured?.width || 230;
-    const height = node.measured?.height || 120;
+    const width = node.measured?.width || NODE_WIDTH;
+    const height = node.measured?.height || 110;
     const centerX = (node.positionAbsolute?.x ?? node.position.x) + width / 2;
     const centerY = (node.positionAbsolute?.y ?? node.position.y) + height / 2;
     const zoom = Math.min(2, Math.max(0.25, getZoom() + direction * 0.2));
@@ -203,15 +192,15 @@ function RoadmapCanvasControls({ selectedNodeId }) {
   };
 
   return (
-    <Panel position="bottom-left" className="roadmap-canvas-controls">
-      <button type="button" aria-label="Zoom in on selected milestone" title="Zoom in on selected milestone" onClick={() => zoomAroundSelected(1)}>
-        +
+    <Panel position="bottom-left" className="rm-canvas-controls">
+      <button type="button" aria-label="Zoom in on selected step" title="Zoom in" onClick={() => zoomAroundSelected(1)}>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
       </button>
-      <button type="button" aria-label="Zoom out from selected milestone" title="Zoom out from selected milestone" onClick={() => zoomAroundSelected(-1)}>
-        −
+      <button type="button" aria-label="Zoom out from selected step" title="Zoom out" onClick={() => zoomAroundSelected(-1)}>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12" /></svg>
       </button>
-      <button type="button" aria-label="Fit full roadmap" title="Fit full roadmap" onClick={() => fitView({ duration: 400, padding: 0.1 })}>
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <button type="button" aria-label="Show the whole roadmap" title="Show the whole roadmap" onClick={() => fitView({ duration: 400, padding: 0.12 })}>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M8 3H5a2 2 0 0 0-2 2v3" />
           <path d="M16 3h3a2 2 0 0 1 2 2v3" />
           <path d="M8 21H5a2 2 0 0 1-2-2v-3" />
@@ -222,25 +211,42 @@ function RoadmapCanvasControls({ selectedNodeId }) {
   );
 }
 
-// Cycles through friendly status messages while the LLM/resource fetch is
-// running, so the loading screen feels alive instead of a static spinner.
+// The three stages of the lab drawn as stops on a line.
+function StageRoute({ stage }) {
+  const stops = ['Topic', 'Questions', 'Roadmap'];
+  return (
+    <ol className="rm-stages" aria-label="Progress">
+      {stops.map((label, i) => {
+        const state = i < stage ? 'is-passed' : i === stage ? 'is-current' : '';
+        return (
+          <li key={label} className={`rm-stage ${state}`} aria-current={i === stage ? 'step' : undefined}>
+            <span className="rm-stage-dot" aria-hidden="true" />
+            <span className="rm-stage-label">{label}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+// Cycles through status messages while the LLM/resource fetch is running.
 const LOADING_MESSAGES_QUESTIONS = [
-  'Preparing questions…',
-  'Almost ready…'
+  'Reading your topic…',
+  'Writing a few questions about where you are starting from…'
 ];
 const LOADING_MESSAGES_ROADMAP = [
-  'Building your roadmap…',
-  'Ordering steps from beginner to advanced…',
-  'Finding videos and articles…'
+  'Laying out your steps…',
+  'Ordering them from first principles to your goal…',
+  'Checking prerequisites between steps…'
 ];
 
-function InteractiveLoader({ messages }) {
+function InteractiveLoader({ messages, title }) {
   const [index, setIndex] = useState(0);
 
   useEffect(() => {
     const interval = setInterval(() => {
       setIndex((i) => (i + 1) % messages.length);
-    }, 2400);
+    }, 2600);
     return () => clearInterval(interval);
   }, [messages]);
 
@@ -258,13 +264,58 @@ function InteractiveLoader({ messages }) {
           </g>
         ))}
       </svg>
+      <h3 className="rm-loader-title">{title}</h3>
       <p key={index} className="rm-loader-text">{messages[index]}</p>
-      <div className="rm-loader-steps">
-        {messages.map((_, i) => (
-          <span key={i} className={i === index ? 'is-active' : ''} />
-        ))}
-      </div>
     </div>
+  );
+}
+
+function ArrowRight() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <line x1="5" y1="12" x2="19" y2="12" />
+      <polyline points="12 5 19 12 12 19" />
+    </svg>
+  );
+}
+
+function ResourceList({ title, items, kind }) {
+  return (
+    <section className="rm-res-group">
+      <h4 className="rm-res-heading">
+        {title}
+        <span className="rm-res-count">{items.length}</span>
+      </h4>
+      <ul className="rm-res-list">
+        {items.map((item, i) => (
+          <li key={i}>
+            <a href={item.url} target="_blank" rel="noreferrer" className={`rm-res-item is-${kind}`}>
+              <span className="rm-res-icon" aria-hidden="true">
+                {kind === 'video' ? (
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 20 12 7 20 7 4" /></svg>
+                ) : (
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                    <polyline points="14 2 14 8 20 8" />
+                    <line x1="16" y1="13" x2="8" y2="13" />
+                    <line x1="16" y1="17" x2="8" y2="17" />
+                  </svg>
+                )}
+              </span>
+              <span className="rm-res-body">
+                <span className="rm-res-title">{item.title}</span>
+                <span className="rm-res-domain">{kind === 'video' ? 'youtube.com' : getCleanDomain(item.url)}</span>
+              </span>
+              <svg className="rm-res-out" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <line x1="7" y1="17" x2="17" y2="7" />
+                <polyline points="7 7 17 7 17 17" />
+              </svg>
+              <span className="sr-only">(opens in a new tab)</span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -318,7 +369,7 @@ function RoadmapLab({ token, onExit, backLabel = 'Back' }) {
 
   const friendlyError = (err) => {
     const msg = err?.message || 'Something went wrong.';
-    if (msg === 'Failed to fetch') return 'Unable to reach the server. Check your connection and try again.';
+    if (msg === 'Failed to fetch') return 'The server could not be reached. Check your connection and try again.';
     return msg.charAt(0).toUpperCase() + msg.slice(1);
   };
 
@@ -422,6 +473,19 @@ function RoadmapLab({ token, onExit, backLabel = 'Back' }) {
     return computeNodeStatuses(roadmap.nodes, roadmap.edges, selectedNodeId);
   }, [roadmap, selectedNodeId]);
 
+  // Panning limits: the roadmap's own bounds plus a margin, so scrolling can
+  // never push every step off screen and leave an empty canvas.
+  const panBounds = useMemo(() => {
+    if (!nodes.length) return undefined;
+    const xs = nodes.map((n) => n.position.x);
+    const ys = nodes.map((n) => n.position.y);
+    const marginX = 360, marginY = 220;
+    return [
+      [Math.min(...xs) - marginX, Math.min(...ys) - 120],
+      [Math.max(...xs) + NODE_WIDTH + marginX, Math.max(...ys) + 160 + marginY],
+    ];
+  }, [nodes]);
+
   const flowNodes = useMemo(() => {
     return nodes.map((node, idx) => {
       const fullNode = roadmap?.nodes.find((n) => n.id === node.id);
@@ -431,6 +495,7 @@ function RoadmapLab({ token, onExit, backLabel = 'Back' }) {
       return {
         ...node,
         type: 'roadmapNode',
+        ariaLabel: `Step ${idx + 1}: ${node.data?.label || fullNode?.label || node.id}`,
         data: {
           label: node.data?.label || fullNode?.label || node.id,
           description: fullNode?.description || '',
@@ -458,9 +523,11 @@ function RoadmapLab({ token, onExit, backLabel = 'Back' }) {
         id: `e-${i}`,
         source: e.source,
         target: e.target,
+        type: 'smoothstep',
+        pathOptions: { borderRadius: 14 },
         className: `rm-edge rm-edge-${kind}`,
         // Two delays: edge draw-in, then (active edges only) the dash flow after it finishes.
-        style: { animationDelay: `${260 + sourceLevel * 110}ms, ${1060 + sourceLevel * 110}ms` },
+        style: { animationDelay: `${260 + sourceLevel * 90}ms, ${1060 + sourceLevel * 90}ms` },
       };
     });
   }, [roadmap, nodeStatusInfo]);
@@ -469,91 +536,87 @@ function RoadmapLab({ token, onExit, backLabel = 'Back' }) {
 
   const selectedNode = roadmap?.nodes.find((n) => n.id === selectedNodeId);
   const selectedResources = resources.find((r) => r.nodeId === selectedNodeId);
-  const selectedStepIndex = roadmap?.nodes.findIndex((n) => n.id === selectedNodeId);
-  const selectedNodeStatus = selectedNodeId ? (nodeStatusInfo.statuses[selectedNodeId] || 'current') : null;
+  const selectedStepIndex = roadmap?.nodes.findIndex((n) => n.id === selectedNodeId) ?? -1;
   const totalSteps = roadmap?.nodes?.length || 0;
-  const doneSteps = Object.values(nodeStatusInfo.statuses).filter((st) => st === 'completed').length;
-  const progressPct = totalSteps ? Math.round((doneSteps / totalSteps) * 100) : 0;
+  const goToStep = (index) => {
+    const target = roadmap?.nodes[index];
+    if (target) setSelectedNodeId(target.id);
+  };
+
+  const stage = phase === 'result' ? 2
+    : phase === 'questions' ? 1
+    : phase === 'loading' || phase === 'error' ? (loadingKind === 'roadmap' ? 1 : 0)
+    : 0;
+  const answeredCount = answers.filter((a) => a.trim()).length;
 
   return (
     <div className={`roadmap-container ${phase === 'result' ? 'phase-result' : 'phase-form'}`}>
-      {/* Topbar Header */}
-      <div className="roadmap-topbar">
-        <div className="roadmap-topbar-left">
-          <h2 className="roadmap-header-title">Roadmap Lab</h2>
-          <p className="roadmap-header-subtitle">
-            {roadmap ? (
-              <>
-                <span className="roadmap-topic-highlight">{topic}</span> · {roadmap.nodes?.length || 0} steps
-              </>
-            ) : (
-              'Generate a step-by-step learning path for any topic.'
-            )}
-          </p>
+      {/* Top bar */}
+      <header className="rm-topbar">
+        <div className="rm-topbar-main">
+          {phase === 'result' && roadmap ? (
+            <>
+              <p className="rm-kicker">Roadmap Lab</p>
+              <h2 className="rm-title">{topic}</h2>
+            </>
+          ) : (
+            <h2 className="rm-title rm-title-sm">Roadmap Lab</h2>
+          )}
         </div>
-        <div className="roadmap-topbar-actions">
+        <StageRoute stage={stage} />
+        <div className="rm-topbar-actions">
           {phase === 'result' && (
-            <button
-              onClick={resetSession}
-              className="roadmap-secondary-btn"
-            >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="1 4 1 10 7 10"></polyline>
-                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
-              </svg>
-              New Topic
+            <button type="button" onClick={resetSession} className="rm-btn rm-btn-ghost">
+              New topic
             </button>
           )}
-          <button type="button" onClick={onExit} className="roadmap-exit-btn">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <line x1="19" y1="12" x2="5" y2="12"></line>
-              <polyline points="12 19 5 12 12 5"></polyline>
+          <button type="button" onClick={onExit} className="rm-btn rm-btn-ghost">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <line x1="19" y1="12" x2="5" y2="12" />
+              <polyline points="12 19 5 12 12 5" />
             </svg>
             {backLabel}
           </button>
         </div>
-      </div>
+      </header>
 
-      {/* Phase 1: Topic Input */}
+      {/* Phase 1: Topic */}
       {phase === 'topic' && (
-        <div className="roadmap-form-scroll-container">
-          <form onSubmit={handleStart} className="roadmap-form-card">
-            <div className="roadmap-card-tag">Step 1 of 2</div>
-            <h3 className="roadmap-form-title">What do you want to learn?</h3>
-            <p className="roadmap-form-desc">
-              Pick a suggestion or type any skill or subject.
-            </p>
-            <div className="roadmap-chips-row">
-              {['Machine Learning', 'Full-Stack Web Dev', 'System Design', 'UI/UX Design', 'Data Engineering', 'DevOps & Cloud'].map((suggestion) => (
-                <button
-                  key={suggestion}
-                  type="button"
-                  className={`roadmap-chip-btn ${topic === suggestion ? 'is-active' : ''}`}
-                  onClick={() => setTopic(suggestion)}
-                >
-                  {suggestion}
-                </button>
-              ))}
+        <div className="rm-scroll">
+          <form onSubmit={handleStart} className="rm-topic">
+            <label htmlFor="rm-topic-input" className="rm-topic-lead">I want to learn</label>
+            <input
+              id="rm-topic-input"
+              className="rm-topic-input"
+              placeholder="a skill or subject"
+              maxLength={80}
+              value={topic}
+              onChange={(e) => setTopic(e.target.value)}
+              autoComplete="off"
+              autoFocus
+            />
+            <div className="rm-suggest">
+              <span className="rm-suggest-label" id="rm-suggest-label">Or start with</span>
+              <div className="rm-suggest-list" role="group" aria-labelledby="rm-suggest-label">
+                {SUGGESTED_TOPICS.map((suggestion) => (
+                  <button
+                    key={suggestion}
+                    type="button"
+                    className={`rm-chip ${topic === suggestion ? 'is-active' : ''}`}
+                    aria-pressed={topic === suggestion}
+                    onClick={() => setTopic(suggestion)}
+                  >
+                    {suggestion}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="roadmap-input-wrapper">
-              <input
-                className="roadmap-input-field"
-                placeholder="e.g. React, Python, Docker"
-                aria-label="Topic"
-                maxLength={80}
-                value={topic}
-                onChange={(e) => setTopic(e.target.value)}
-                autoFocus
-              />
-            </div>
-            <div className="roadmap-form-actions">
-              <button type="submit" disabled={!topic.trim()} className="roadmap-primary-btn">
-                <span>Continue</span>
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                  <line x1="5" y1="12" x2="19" y2="12"></line>
-                  <polyline points="12 5 19 12 12 19"></polyline>
-                </svg>
+            <div className="rm-topic-actions">
+              <button type="submit" disabled={!topic.trim()} className="rm-btn rm-btn-primary rm-btn-lg">
+                Continue
+                <ArrowRight />
               </button>
+              <p className="rm-hint">Next, you’ll answer a few short questions so the roadmap fits your level and goals.</p>
             </div>
           </form>
         </div>
@@ -561,48 +624,62 @@ function RoadmapLab({ token, onExit, backLabel = 'Back' }) {
 
       {/* Phase 2: Questions */}
       {phase === 'questions' && (
-        <div className="roadmap-form-scroll-container roadmap-questions-scroll">
-          <form onSubmit={handleSubmitAnswers} className="roadmap-form-card roadmap-questions-form">
-            <div className="roadmap-card-tag">Step 2 of 2</div>
-            <h3 className="roadmap-form-title">A few quick questions</h3>
-            <p className="roadmap-form-desc">
-              Your answers tailor the roadmap for <span className="roadmap-topic-highlight">{topic}</span>. Leave any blank to skip.
-            </p>
-            <div className="roadmap-questions-list">
-              {questions.map((q, i) => (
-                <div key={i} className="roadmap-question-card">
-                  <label className="roadmap-question-label">
-                    <span className="roadmap-question-idx">{String(i + 1).padStart(2, '0')}</span>
-                    <span className="roadmap-question-text">{q}</span>
-                  </label>
-                  <input
-                    className="roadmap-input-field roadmap-question-input"
-                    placeholder="Your answer"
-                    value={answers[i]}
-                    onChange={(e) => {
-                      const next = [...answers];
-                      next[i] = e.target.value;
-                      setAnswers(next);
-                    }}
-                  />
-                </div>
-              ))}
+        <div className="rm-scroll">
+          <form onSubmit={handleSubmitAnswers} className="rm-questions">
+            <div className="rm-questions-intro">
+              <p className="rm-questions-topic">{topic}</p>
+              <h3 className="rm-heading">Tell us where you’re starting from</h3>
+              <p className="rm-body">
+                Answer what you can. Blank answers are fine; the roadmap just becomes more general.
+              </p>
+              <p className="rm-answered" aria-live="polite">
+                {answeredCount} of {questions.length} answered
+              </p>
             </div>
-            <div className="roadmap-questions-actions">
-              <button
-                type="button"
-                onClick={() => setPhase('topic')}
-                className="roadmap-secondary-btn"
-              >
-                Back
-              </button>
-              <button type="submit" className="roadmap-primary-btn">
-                <span>Build roadmap</span>
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                  <line x1="5" y1="12" x2="19" y2="12"></line>
-                  <polyline points="12 5 19 12 12 19"></polyline>
-                </svg>
-              </button>
+
+            <div className="rm-questions-main">
+              <ol className="rm-qlist">
+                {questions.map((q, i) => (
+                  <li key={i} className={`rm-q ${answers[i]?.trim() ? 'is-answered' : ''}`}>
+                    <span className="rm-q-num" aria-hidden="true">{i + 1}</span>
+                    <div className="rm-q-body">
+                      <label htmlFor={`rm-q-${i}`} className="rm-q-text">{q}</label>
+                      <textarea
+                        id={`rm-q-${i}`}
+                        rows={1}
+                        className="rm-q-input"
+                        placeholder="Type your answer"
+                        value={answers[i]}
+                        onChange={(e) => {
+                          const next = [...answers];
+                          next[i] = e.target.value;
+                          setAnswers(next);
+                          e.target.style.height = 'auto';
+                          e.target.style.height = `${e.target.scrollHeight}px`;
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            const nextField = document.getElementById(`rm-q-${i + 1}`);
+                            if (nextField) nextField.focus();
+                            else e.currentTarget.form.requestSubmit();
+                          }
+                        }}
+                      />
+                    </div>
+                  </li>
+                ))}
+              </ol>
+
+              <div className="rm-questions-actions">
+                <button type="button" onClick={() => setPhase('topic')} className="rm-btn rm-btn-ghost">
+                  Change topic
+                </button>
+                <button type="submit" className="rm-btn rm-btn-primary rm-btn-lg">
+                  Build my roadmap
+                  <ArrowRight />
+                </button>
+              </div>
             </div>
           </form>
         </div>
@@ -610,12 +687,13 @@ function RoadmapLab({ token, onExit, backLabel = 'Back' }) {
 
       {/* Phase 3: Loading */}
       {phase === 'loading' && (
-        <div className="rm-loader-wrap">
+        <div className="rm-center">
           <InteractiveLoader
             key={loadingKind}
+            title={loadingKind === 'questions' ? `Getting ready for ${topic}` : `Building your ${topic} roadmap`}
             messages={loadingKind === 'questions' ? LOADING_MESSAGES_QUESTIONS : LOADING_MESSAGES_ROADMAP}
           />
-          <button type="button" onClick={cancelLoading} className="roadmap-secondary-btn rm-loader-cancel">
+          <button type="button" onClick={cancelLoading} className="rm-btn rm-btn-ghost rm-loader-cancel">
             Cancel
           </button>
         </div>
@@ -623,63 +701,29 @@ function RoadmapLab({ token, onExit, backLabel = 'Back' }) {
 
       {/* Phase 4: Error */}
       {phase === 'error' && (
-        <div className="roadmap-form-scroll-container">
-          <div className="roadmap-error-card">
-            <p className="roadmap-error-text">{errorMsg}</p>
-            <div className="roadmap-questions-actions" style={{ borderTop: 'none', paddingTop: 0, marginTop: 0 }}>
-              <button type="button" onClick={onExit} className="roadmap-secondary-btn">
-                {backLabel}
-              </button>
-              <button type="button" onClick={() => setPhase(loadingKind === 'roadmap' ? 'questions' : 'topic')} className="roadmap-primary-btn">
+        <div className="rm-center">
+          <div className="rm-error" role="alert">
+            <h3 className="rm-heading">
+              {loadingKind === 'roadmap' ? 'Your roadmap couldn’t be built' : 'Questions for this topic couldn’t be prepared'}
+            </h3>
+            <p className="rm-body">{errorMsg}</p>
+            <div className="rm-error-actions">
+              <button type="button" onClick={() => setPhase(loadingKind === 'roadmap' ? 'questions' : 'topic')} className="rm-btn rm-btn-primary">
                 Try again
+              </button>
+              <button type="button" onClick={onExit} className="rm-btn rm-btn-ghost">
+                {backLabel}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Phase 5: Result - Two-Panel Layout */}
+      {/* Phase 5: Result */}
       {phase === 'result' && roadmap && (
-        <div className="roadmap-result-layout">
-          {/* Left Panel: React Flow Interactive Graph */}
-          <div className="roadmap-canvas-panel">
-            <div className="roadmap-canvas-header">
-              <div className="canvas-header-title-wrap">
-                <div className="canvas-header-icon">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                    <circle cx="18" cy="5" r="3"></circle>
-                    <circle cx="6" cy="12" r="3"></circle>
-                    <circle cx="18" cy="19" r="3"></circle>
-                    <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
-                    <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
-                  </svg>
-                </div>
-                <div>
-                  <div className="canvas-header-title">Learning path</div>
-                  <div className="canvas-header-sub">Prerequisites flow left to right. Select a step to see its resources.</div>
-                </div>
-              </div>
-
-              <div className="canvas-header-legend">
-                <div className="legend-item">
-                  <span className="legend-dot dot-completed" />
-                  <span>Done</span>
-                </div>
-                <div className="legend-item">
-                  <span className="legend-dot dot-current" />
-                  <span>Current</span>
-                </div>
-                <div className="legend-item">
-                  <span className="legend-dot dot-locked" />
-                  <span>Upcoming</span>
-                </div>
-                <div className="canvas-step-badge">
-                  {flowNodes.length} steps
-                </div>
-              </div>
-            </div>
-
-            <div className="roadmap-flow-wrapper">
+        <div className="rm-result">
+          <div className="rm-canvas">
+            <div className="rm-flow">
               <ReactFlow
                 nodes={flowNodes}
                 edges={flowEdges}
@@ -687,195 +731,105 @@ function RoadmapLab({ token, onExit, backLabel = 'Back' }) {
                 onNodeClick={onNodeClick}
                 onNodesChange={onNodesChange}
                 nodesDraggable
-                fitView
                 minZoom={0.25}
                 maxZoom={2}
-                fitViewOptions={{ padding: 0.1, minZoom: 0.6, maxZoom: 1.15 }}
+                panOnScroll
+                translateExtent={panBounds}
+                panOnScrollSpeed={0.8}
+                zoomOnPinch
                 colorMode="dark"
+                proOptions={{ hideAttribution: true }}
               >
-                <Background color="rgba(231, 229, 228, 0.07)" gap={22} size={1.2} />
+                <Background color="rgba(231, 229, 228, 0.06)" gap={24} size={1.1} />
+                <Panel position="top-left" className="rm-legend">
+                  <span className="rm-legend-item"><span className="rm-legend-dot is-passed" />Before this step</span>
+                  <span className="rm-legend-item"><span className="rm-legend-dot is-here" />Selected</span>
+                  <span className="rm-legend-item"><span className="rm-legend-dot is-ahead" />Comes later</span>
+                </Panel>
                 <RoadmapCanvasControls selectedNodeId={selectedNodeId} />
               </ReactFlow>
             </div>
           </div>
 
-          {/* Right Panel: Selected-Step Details & Rich Clickable Cards */}
-          <div className="roadmap-resource-panel">
+          <aside className="rm-detail" aria-label="Step details">
             {!selectedNode && (
-              <div className="empty-selection-view">
-                <div className="empty-icon-glow">
-                  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <circle cx="12" cy="12" r="10"></circle>
-                    <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon>
-                  </svg>
-                </div>
-                <h3>Select a step</h3>
-                <p>Click a step in the graph to see its description and learning resources.</p>
+              <div className="rm-detail-empty">
+                <h3 className="rm-heading">Pick a step</h3>
+                <p className="rm-body">Select any step on the roadmap to see what it covers and where to learn it.</p>
               </div>
             )}
 
             {selectedNode && (
-              <div key={selectedNode.id} className="selected-node-container step-details-animated">
-                {/* Step Header */}
-                <div className="node-detail-header">
-                  <div className="node-detail-tag-row">
-                    <span className={`status-pill pill-${selectedNodeStatus}`}>
-                      {selectedNodeStatus === 'completed' && 'Done'}
-                      {selectedNodeStatus === 'current' && 'Current'}
-                      {selectedNodeStatus === 'locked' && 'Upcoming'}
-                      {selectedNodeStatus === 'available' && 'Ready'}
-                    </span>
-                    <span className="step-count-pill">
-                      Step {(selectedStepIndex != null && selectedStepIndex >= 0 ? selectedStepIndex + 1 : 1)} of {roadmap.nodes.length}
-                    </span>
-                  </div>
-                  <h3 className="node-detail-title">{selectedNode.label}</h3>
-                  {selectedNode.description && (
-                    <div className="node-detail-desc-box">
-                      <p className="node-detail-desc">{selectedNode.description}</p>
-                    </div>
-                  )}
-                </div>
-
-                <div className="rm-progress">
-                  <div className="rm-progress-row">
-                    <span>Path progress</span>
-                    <span className="rm-progress-value">{doneSteps} of {totalSteps} done</span>
-                  </div>
-                  <div className="rm-progress-track">
-                    <div className="rm-progress-fill" style={{ width: `${progressPct}%` }} />
+              <div key={selectedNode.id} className="rm-detail-inner">
+                <div className="rm-detail-nav">
+                  <span className="rm-detail-count">
+                    Step {selectedStepIndex + 1} <span className="rm-detail-of">of {totalSteps}</span>
+                  </span>
+                  <div className="rm-detail-arrows">
+                    <button
+                      type="button"
+                      className="rm-icon-btn"
+                      aria-label="Previous step"
+                      disabled={selectedStepIndex <= 0}
+                      onClick={() => goToStep(selectedStepIndex - 1)}
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6" /></svg>
+                    </button>
+                    <button
+                      type="button"
+                      className="rm-icon-btn"
+                      aria-label="Next step"
+                      disabled={selectedStepIndex >= totalSteps - 1}
+                      onClick={() => goToStep(selectedStepIndex + 1)}
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6" /></svg>
+                    </button>
                   </div>
                 </div>
 
-                <div className="resource-divider" />
+                <div className="rm-track" aria-hidden="true">
+                  {roadmap.nodes.map((n, i) => (
+                    <span
+                      key={n.id}
+                      className={`rm-track-seg ${i === selectedStepIndex ? 'is-here' : nodeStatusInfo.statuses[n.id] === 'completed' ? 'is-passed' : ''}`}
+                    />
+                  ))}
+                </div>
 
-                {/* Curated Resources Section */}
-                <div className="resources-section">
+                <h3 className="rm-detail-title">{selectedNode.label}</h3>
+                {selectedNode.description && <p className="rm-detail-desc">{selectedNode.description}</p>}
+
+                <div className="rm-resources">
                   {!selectedResources?.youtube?.length && !selectedResources?.articles?.length ? (
                     // Resources arrive as one batch: once any exist (or polling gave up),
                     // an empty step means there is nothing for it, not that it's still loading.
                     resourcesDone || resources.length > 0 ? (
-                      <div className="resources-loading-state">
-                        <p className="canvas-header-sub" style={{ margin: 0 }}>
-                          No resources are available for this step yet.
-                        </p>
-                      </div>
+                      <p className="rm-res-empty">No videos or articles were found for this step. Try searching for “{selectedNode.label}” directly.</p>
                     ) : (
-                      <div className="resources-loading-state">
-                        <div className="resources-loading-badge">
-                          <span className="resource-spin-dot" />
-                          <span>Finding videos and articles…</span>
-                        </div>
-                        <div className="skeleton-card shimmer" />
-                        <div className="skeleton-card shimmer" />
+                      <div className="rm-res-loading" role="status">
+                        <p className="rm-res-loading-text">
+                          <span className="rm-spin" aria-hidden="true" />
+                          Finding videos and articles for this step…
+                        </p>
+                        <div className="rm-skeleton" />
+                        <div className="rm-skeleton" />
+                        <div className="rm-skeleton" />
                       </div>
                     )
                   ) : (
                     <>
-                      {/* Video Tutorials */}
                       {selectedResources?.youtube?.length > 0 && (
-                        <div className="resource-group">
-                          <div className="resource-group-header">
-                            <div className="group-title-row">
-                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#ef4444" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                <polygon points="5 3 19 12 5 21 5 3" fill="#ef4444" />
-                              </svg>
-                              <h4>Videos</h4>
-                            </div>
-                            <span className="group-count-badge">
-                              {selectedResources.youtube.length}
-                            </span>
-                          </div>
-                          <div className="resource-cards-list">
-                            {selectedResources.youtube.map((v, i) => (
-                              <a
-                                key={i}
-                                href={v.url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="resource-card resource-card-video"
-                              >
-                                <div className="resource-card-icon-wrap video-icon">
-                                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                    <polygon points="5 3 19 12 5 21 5 3" fill="currentColor" />
-                                  </svg>
-                                </div>
-                                <div className="resource-card-content">
-                                  <div className="resource-card-meta">
-                                    <span className="resource-tag video-tag">Video</span>
-                                    <span className="resource-domain">youtube.com</span>
-                                  </div>
-                                  <div className="resource-card-title">{v.title}</div>
-                                </div>
-                                <div className="resource-card-arrow">
-                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                    <line x1="7" y1="17" x2="17" y2="7"></line>
-                                    <polyline points="7 7 17 7 17 17"></polyline>
-                                  </svg>
-                                </div>
-                              </a>
-                            ))}
-                          </div>
-                        </div>
+                        <ResourceList title="Watch" items={selectedResources.youtube} kind="video" />
                       )}
-
-                      {/* Technical Articles & Guides */}
                       {selectedResources?.articles?.length > 0 && (
-                        <div className="resource-group">
-                          <div className="resource-group-header">
-                            <div className="group-title-row">
-                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fcd34d" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                                <polyline points="14 2 14 8 20 8"></polyline>
-                                <line x1="16" y1="13" x2="8" y2="13"></line>
-                                <line x1="16" y1="17" x2="8" y2="17"></line>
-                              </svg>
-                              <h4>Articles</h4>
-                            </div>
-                            <span className="group-count-badge">
-                              {selectedResources.articles.length}
-                            </span>
-                          </div>
-                          <div className="resource-cards-list">
-                            {selectedResources.articles.map((a, i) => (
-                              <a
-                                key={i}
-                                href={a.url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="resource-card resource-card-article"
-                              >
-                                <div className="resource-card-icon-wrap article-icon">
-                                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                    <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
-                                    <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
-                                  </svg>
-                                </div>
-                                <div className="resource-card-content">
-                                  <div className="resource-card-meta">
-                                    <span className="resource-tag article-tag">Article</span>
-                                    <span className="resource-domain">{getCleanDomain(a.url)}</span>
-                                  </div>
-                                  <div className="resource-card-title">{a.title}</div>
-                                </div>
-                                <div className="resource-card-arrow">
-                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                    <line x1="7" y1="17" x2="17" y2="7"></line>
-                                    <polyline points="7 7 17 7 17 17"></polyline>
-                                  </svg>
-                                </div>
-                              </a>
-                            ))}
-                          </div>
-                        </div>
+                        <ResourceList title="Read" items={selectedResources.articles} kind="article" />
                       )}
                     </>
                   )}
                 </div>
-                <div className="resource-bottom-spacer" />
               </div>
             )}
-          </div>
+          </aside>
         </div>
       )}
     </div>
